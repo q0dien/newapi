@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,10 +18,15 @@ type Handler struct {
 	Books   *services.BookService
 	Readers *services.ReaderService
 	Loans   *services.LoanService
+	DB      *sql.DB
 }
 
-func New(b *services.BookService, r *services.ReaderService, l *services.LoanService) *Handler {
-	return &Handler{b, r, l}
+func New(b *services.BookService, r *services.ReaderService, l *services.LoanService, db ...*sql.DB) *Handler {
+	h := &Handler{Books: b, Readers: r, Loans: l}
+	if len(db) > 0 {
+		h.DB = db[0]
+	}
+	return h
 }
 func id(r *http.Request) (int, error) { return strconv.Atoi(r.PathValue("id")) }
 func decode(r *http.Request, v any) error {
@@ -47,11 +53,11 @@ func serviceError(w http.ResponseWriter, e error) {
 	case errors.Is(e, services.ErrConflict):
 		response.Fail(w, 409, "BUSINESS_RULE_CONFLICT", e.Error())
 	default:
-		response.Fail(w, 500, "INTERNAL_ERROR", "Внутренняя ошибка сервера")
+		response.Fail(w, 500, "INTERNAL_ERROR", "Р’РЅСѓС‚СЂРµРЅРЅСЏСЏ РѕС€РёР±РєР° СЃРµСЂРІРµСЂР°")
 	}
 }
 func method(w http.ResponseWriter) {
-	response.Fail(w, 405, "METHOD_NOT_ALLOWED", "Метод не поддерживается")
+	response.Fail(w, 405, "METHOD_NOT_ALLOWED", "РњРµС‚РѕРґ РЅРµ РїРѕРґРґРµСЂР¶РёРІР°РµС‚СЃСЏ")
 }
 func (h *Handler) BooksCollection(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
@@ -76,7 +82,7 @@ func (h *Handler) BooksCollection(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) BookItem(w http.ResponseWriter, r *http.Request) {
 	n, e := id(r)
 	if e != nil || n < 1 {
-		response.Fail(w, 400, "INVALID_ID", "Некорректный ID")
+		response.Fail(w, 400, "INVALID_ID", "РќРµРєРѕСЂСЂРµРєС‚РЅС‹Р№ ID")
 		return
 	}
 	switch r.Method {
@@ -104,7 +110,7 @@ func (h *Handler) BookItem(w http.ResponseWriter, r *http.Request) {
 			serviceError(w, e)
 			return
 		}
-		response.OK(w, 200, map[string]string{"message": "Книга удалена"})
+		response.OK(w, 200, map[string]string{"message": "РљРЅРёРіР° СѓРґР°Р»РµРЅР°"})
 	default:
 		method(w)
 	}
@@ -139,7 +145,7 @@ func (h *Handler) ReadersCollection(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) ReaderItem(w http.ResponseWriter, r *http.Request) {
 	n, e := id(r)
 	if e != nil || n < 1 {
-		response.Fail(w, 400, "INVALID_ID", "Некорректный ID")
+		response.Fail(w, 400, "INVALID_ID", "РќРµРєРѕСЂСЂРµРєС‚РЅС‹Р№ ID")
 		return
 	}
 	switch r.Method {
@@ -167,7 +173,7 @@ func (h *Handler) ReaderItem(w http.ResponseWriter, r *http.Request) {
 			serviceError(w, e)
 			return
 		}
-		response.OK(w, 200, map[string]string{"message": "Читатель удалён"})
+		response.OK(w, 200, map[string]string{"message": "Р§РёС‚Р°С‚РµР»СЊ СѓРґР°Р»С‘РЅ"})
 	default:
 		method(w)
 	}
@@ -195,7 +201,7 @@ func (h *Handler) ReaderLoans(w http.ResponseWriter, r *http.Request) {
 	}
 	n, e := id(r)
 	if e != nil || n < 1 {
-		response.Fail(w, 400, "INVALID_ID", "Некорректный ID")
+		response.Fail(w, 400, "INVALID_ID", "РќРµРєРѕСЂСЂРµРєС‚РЅС‹Р№ ID")
 		return
 	}
 	v, e := h.Readers.Loans(n)
@@ -219,7 +225,7 @@ func (h *Handler) LoansCollection(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if v.BookID < 1 || v.ReaderID < 1 {
-			response.Fail(w, 400, "VALIDATION_ERROR", "bookId и readerId обязательны")
+			response.Fail(w, 400, "VALIDATION_ERROR", "bookId Рё readerId РѕР±СЏР·Р°С‚РµР»СЊРЅС‹")
 			return
 		}
 		x, e := h.Loans.Create(v.BookID, v.ReaderID)
@@ -239,7 +245,7 @@ func (h *Handler) LoanItem(w http.ResponseWriter, r *http.Request) {
 	}
 	n, e := id(r)
 	if e != nil || n < 1 {
-		response.Fail(w, 400, "INVALID_ID", "Некорректный ID")
+		response.Fail(w, 400, "INVALID_ID", "РќРµРєРѕСЂСЂРµРєС‚РЅС‹Р№ ID")
 		return
 	}
 	v, e := h.Loans.Get(n)
@@ -256,7 +262,7 @@ func (h *Handler) ReturnLoan(w http.ResponseWriter, r *http.Request) {
 	}
 	n, e := id(r)
 	if e != nil || n < 1 {
-		response.Fail(w, 400, "INVALID_ID", "Некорректный ID")
+		response.Fail(w, 400, "INVALID_ID", "РќРµРєРѕСЂСЂРµРєС‚РЅС‹Р№ ID")
 		return
 	}
 	v, e := h.Loans.Return(n)

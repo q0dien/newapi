@@ -1,4 +1,9 @@
 
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
 # Go compiled files
 *.exe
 *.exe~

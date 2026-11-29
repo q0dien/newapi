@@ -1,141 +1,240 @@
+
 package services
 
 import (
-	"library-management-api/internal/models"
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
 	"time"
+
+	"library-management-api/internal/models"
 )
 
 const MaxActiveLoans = 5
 
 func (s *LoanService) Create(bookID, readerID int) (models.Loan, error) {
+	return s.CreateContext(context.Background(), bookID, readerID)
+}
+
+func (s *LoanService) CreateContext(
+	ctx context.Context,
+	bookID int,
+	readerID int,
+) (models.Loan, error) {
+	if s.repo != nil {
+		loan, err := s.repo.Create(ctx, bookID, readerID)
+		if err != nil {
+			message := strings.ToLower(err.Error())
+
+			switch {
+			case strings.Contains(message, "book not found"):
+				return models.Loan{}, ErrNotFound
+			case strings.Contains(message, "reader not found"):
+				return models.Loan{}, ErrNotFound
+			case strings.Contains(message, "inactive"):
+				return models.Loan{}, ErrConflict
+			case strings.Contains(message, "maximum active loans"):
+				return models.Loan{}, ErrConflict
+			case strings.Contains(message, "no available copies"):
+				return models.Loan{}, ErrConflict
+			default:
+				return models.Loan{}, err
+			}
+		}
+
+		return loan, nil
+	}
+
 	s.db.Mu.Lock()
 	defer s.db.Mu.Unlock()
-	b, bok := s.db.Books[bookID]
-	if !bok {
+
+	book, ok := s.db.Books[bookID]
+	if !ok {
 		return models.Loan{}, ErrNotFound
 	}
-	r, rok := s.db.Readers[readerID]
-	if !rok {
+
+	reader, ok := s.db.Readers[readerID]
+	if !ok {
 		return models.Loan{}, ErrNotFound
 	}
-	if !r.IsActive {
+
+	if !reader.IsActive {
 		return models.Loan{}, ErrConflict
 	}
-	if b.AvailableCopies == 0 {
+
+	if book.AvailableCopies <= 0 {
 		return models.Loan{}, ErrConflict
 	}
-	count := 0
-	for _, l := range s.db.Loans {
-		if l.ReaderID == readerID && !l.IsReturned {
-			count++
+
+	activeLoans := 0
+	for _, loan := range s.db.Loans {
+		if loan.ReaderID == readerID && !loan.IsReturned {
+			activeLoans++
 		}
 	}
-	if count >= MaxActiveLoans {
+
+	if activeLoans >= MaxActiveLoans {
 		return models.Loan{}, ErrConflict
 	}
+
 	now := time.Now()
-	l := models.Loan{ID: s.db.NextLoanID, BookID: bookID, ReaderID: readerID, BorrowedAt: now, DueDate: now.AddDate(0, 0, 14)}
+
+	loan := models.Loan{
+		ID:         s.db.NextLoanID,
+		BookID:     bookID,
+		ReaderID:   readerID,
+		BorrowedAt: now,
+		DueDate:    now.AddDate(0, 0, 14),
+		IsReturned: false,
+	}
+
 	s.db.NextLoanID++
-	b.AvailableCopies--
-	s.db.Books[bookID] = b
-	s.db.Loans[l.ID] = l
-	return l, nil
+	book.AvailableCopies--
+	s.db.Books[bookID] = book
+	s.db.Loans[loan.ID] = loan
+
+	return loan, nil
 }
-func (s *LoanService) Get(id int) (*models.Loan, error) {
-	s.db.Mu.RLock()
-	defer s.db.Mu.RUnlock()
-	l, ok := s.db.Loans[id]
-	if !ok {
-		return nil, ErrNotFound
-	}
-	return &l, nil
+
+func (s *LoanService) Get(id int) (models.Loan, error) {
+	return s.GetContext(context.Background(), id)
 }
-func (s *LoanService) List(activeOnly bool) []models.Loan {
-	s.db.Mu.RLock()
-	defer s.db.Mu.RUnlock()
-	out := []models.Loan{}
-	for _, l := range s.db.Loans {
-		if !activeOnly || !l.IsReturned {
-			out = append(out, l)
+
+func (s *LoanService) GetContext(ctx context.Context, id int) (models.Loan, error) {
+	if s.repo != nil {
+		loan, err := s.repo.Get(ctx, id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return models.Loan{}, ErrNotFound
 		}
+		return loan, err
 	}
-	return out
-}
-func (s *LoanService) Return(id int) (models.Loan, error) {
-	s.db.Mu.Lock()
-	defer s.db.Mu.Unlock()
-	l, ok := s.db.Loans[id]
+
+	s.db.Mu.RLock()
+	defer s.db.Mu.RUnlock()
+
+	loan, ok := s.db.Loans[id]
 	if !ok {
 		return models.Loan{}, ErrNotFound
 	}
-	if l.IsReturned {
-		return models.Loan{}, ErrConflict
+
+	return loan, nil
+}
+
+func (s *LoanService) List(activeOnly bool) []models.Loan {
+	loans, _ := s.ListContext(context.Background(), activeOnly)
+	return loans
+}
+
+func (s *LoanService) ListContext(
+	ctx context.Context,
+	activeOnly bool,
+) ([]models.Loan, error) {
+	if s.repo != nil {
+		return s.repo.List(ctx, activeOnly)
 	}
-	now := time.Now()
-	l.ReturnedAt = &now
-	l.IsReturned = true
-	s.db.Loans[id] = l
-	b := s.db.Books[l.BookID]
-	b.AvailableCopies++
-	s.db.Books[l.BookID] = b
-	return l, nil
-}
 
-type TopBook struct {
-	BookID int    `json:"bookId"`
-	Title  string `json:"title"`
-	Loans  int    `json:"loans"`
-}
-type Statistics struct {
-	TotalBooks          int       `json:"totalBooks"`
-	TotalCopies         int       `json:"totalCopies"`
-	AvailableCopies     int       `json:"availableCopies"`
-	Readers             int       `json:"readers"`
-	ActiveLoans         int       `json:"activeLoans"`
-	OverdueLoans        int       `json:"overdueLoans"`
-	TopBooks            []TopBook `json:"topBooks"`
-	LoansByMonth        [12]int   `json:"loansByMonth"`
-	AvailabilityPercent float64   `json:"availabilityPercent"`
-}
-
-func (s *LoanService) Statistics() Statistics {
 	s.db.Mu.RLock()
 	defer s.db.Mu.RUnlock()
-	st := Statistics{TotalBooks: len(s.db.Books), Readers: len(s.db.Readers), TopBooks: []TopBook{}}
-	counts := map[int]int{}
+
+	loans := make([]models.Loan, 0)
+
+	for _, loan := range s.db.Loans {
+		if activeOnly && loan.IsReturned {
+			continue
+		}
+		loans = append(loans, loan)
+	}
+
+	return loans, nil
+}
+
+func (s *LoanService) Return(id int) (models.Loan, error) {
+	return s.ReturnContext(context.Background(), id)
+}
+
+func (s *LoanService) ReturnContext(ctx context.Context, id int) (models.Loan, error) {
+	if s.repo != nil {
+		loan, err := s.repo.Return(ctx, id)
+		if err != nil {
+			message := strings.ToLower(err.Error())
+
+			switch {
+			case strings.Contains(message, "loan not found"):
+				return models.Loan{}, ErrNotFound
+			case strings.Contains(message, "already returned"):
+				return models.Loan{}, ErrConflict
+			default:
+				return models.Loan{}, err
+			}
+		}
+
+		return loan, nil
+	}
+
+	s.db.Mu.Lock()
+	defer s.db.Mu.Unlock()
+
+	loan, ok := s.db.Loans[id]
+	if !ok {
+		return models.Loan{}, ErrNotFound
+	}
+
+	if loan.IsReturned {
+		return models.Loan{}, ErrConflict
+	}
+
 	now := time.Now()
-	for _, b := range s.db.Books {
-		st.TotalCopies += b.TotalCopies
-		st.AvailableCopies += b.AvailableCopies
+	loan.IsReturned = true
+	loan.ReturnedAt = &now
+
+	book, ok := s.db.Books[loan.BookID]
+	if !ok {
+		return models.Loan{}, fmt.Errorf("book not found")
 	}
-	for _, l := range s.db.Loans {
-		counts[l.BookID]++
-		st.LoansByMonth[int(l.BorrowedAt.Month())-1]++
-		if !l.IsReturned {
-			st.ActiveLoans++
-			if now.After(l.DueDate) {
-				st.OverdueLoans++
-			}
+
+	book.AvailableCopies++
+	s.db.Books[book.ID] = book
+	s.db.Loans[id] = loan
+
+	return loan, nil
+}
+
+type LoanStatistics struct {
+	TotalLoans    int `json:"totalLoans"`
+	ActiveLoans   int `json:"activeLoans"`
+	ReturnedLoans int `json:"returnedLoans"`
+}
+
+func (s *LoanService) Statistics() LoanStatistics {
+	if s.repo != nil {
+		result, err := s.repo.Statistics(context.Background())
+		if err != nil {
+			return LoanStatistics{}
+		}
+
+		return LoanStatistics{
+			TotalLoans:    result["totalLoans"],
+			ActiveLoans:   result["activeLoans"],
+			ReturnedLoans: result["returnedLoans"],
 		}
 	}
-	if st.TotalCopies > 0 {
-		st.AvailabilityPercent = float64(st.AvailableCopies) / float64(st.TotalCopies) * 100
-	}
-	for id, n := range counts {
-		b, ok := s.db.Books[id]
-		if ok {
-			st.TopBooks = append(st.TopBooks, TopBook{id, b.Title, n})
+
+	s.db.Mu.RLock()
+	defer s.db.Mu.RUnlock()
+
+	var stats LoanStatistics
+
+	for _, loan := range s.db.Loans {
+		stats.TotalLoans++
+
+		if loan.IsReturned {
+			stats.ReturnedLoans++
+		} else {
+			stats.ActiveLoans++
 		}
 	}
-	for i := 0; i < len(st.TopBooks); i++ {
-		for j := i + 1; j < len(st.TopBooks); j++ {
-			if st.TopBooks[j].Loans > st.TopBooks[i].Loans {
-				st.TopBooks[i], st.TopBooks[j] = st.TopBooks[j], st.TopBooks[i]
-			}
-		}
-	}
-	if len(st.TopBooks) > 3 {
-		st.TopBooks = st.TopBooks[:3]
-	}
-	return st
+
+	return stats
 }
